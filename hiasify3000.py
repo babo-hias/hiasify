@@ -29,7 +29,7 @@ def get_spotify_data(json_files: list) -> pd.DataFrame:
     dataframe = dataframe.fillna("")
     dataframe = dataframe.loc[dataframe['ms_played'] > 60000]
     dataframe['ms_played'] = dataframe['ms_played'] / 1000 / 60 / 60
-    dataframe.rename(columns={'ms_played': 'hours_played'}, inplace=True)
+    dataframe = dataframe.rename(columns={'ms_played': 'hours_played'})
     dataframe = dataframe.loc[dataframe['track'] != '']
 
     dataframe = dataframe.sort_values(by='time')
@@ -47,9 +47,9 @@ def helper_get_spotify_tracks(df: pd.DataFrame) -> pd.DataFrame:
     df_tracks_grouped['track'] = df_tracks_grouped['artist'] + " - " + df_tracks_grouped['track']
     df_tracks_grouped = df_tracks_grouped[['time', 'hours_played', 'track']]
     df_tracks_grouped = df_tracks_grouped.groupby(['track']).agg({'track': 'count', 'hours_played': 'sum'})
-    df_tracks_grouped.rename(columns={'track': 'anzahl'}, inplace=True)
-    df_tracks_grouped.sort_values(by=['anzahl'], ascending=False, inplace=True)
-    df_tracks_grouped.reset_index(inplace=True)
+    df_tracks_grouped = df_tracks_grouped.rename(columns={'track': 'anzahl'})
+    df_tracks_grouped = df_tracks_grouped.sort_values(by=['anzahl'], ascending=False)
+    df_tracks_grouped = df_tracks_grouped.reset_index()
     df_tracks_grouped['hours_played'] = df_tracks_grouped['hours_played'].round(2)
     return df_tracks_grouped
 
@@ -57,9 +57,9 @@ def helper_get_spotify_tracks(df: pd.DataFrame) -> pd.DataFrame:
 def helper_get_spotify_artists(df: pd.DataFrame) -> pd.DataFrame:
     df_artists_grouped = df[['hours_played', 'artist', 'time']].copy()
     df_artists_grouped = df_artists_grouped.groupby(['artist']).agg({'artist': 'count', 'hours_played': 'sum'})
-    df_artists_grouped.rename(columns={'artist': 'anzahl'}, inplace=True)
-    df_artists_grouped.sort_values(by=['anzahl'], ascending=False, inplace=True)
-    df_artists_grouped.reset_index(inplace=True)
+    df_artists_grouped = df_artists_grouped.rename(columns={'artist': 'anzahl'})
+    df_artists_grouped = df_artists_grouped.sort_values(by=['anzahl'], ascending=False)
+    df_artists_grouped = df_artists_grouped.reset_index()
     df_artists_grouped['hours_played'] = df_artists_grouped['hours_played'].round(2)
     return df_artists_grouped
 
@@ -75,9 +75,9 @@ def get_spotify_all_time_data(df: pd.DataFrame) -> None:
     df_albums_grouped = df[['hours_played', 'artist', 'album']].copy()
     df_albums_grouped['album'] = df_albums_grouped['artist'] + " - " + df_albums_grouped['album']
     df_albums_grouped = df_albums_grouped.groupby(['album']).agg({'album': 'count', 'hours_played': 'sum'})
-    df_albums_grouped.rename(columns={'album': '#'}, inplace=True)
-    df_albums_grouped.sort_values(by=['#'], ascending=False, inplace=True)
-    df_albums_grouped.reset_index(inplace=True)
+    df_albums_grouped = df_albums_grouped.rename(columns={'album': '#'})
+    df_albums_grouped = df_albums_grouped.sort_values(by=['#'], ascending=False)
+    df_albums_grouped = df_albums_grouped.reset_index()
     df_albums_grouped['hours_played'] = df_albums_grouped['hours_played'].round(2)
 
     # CREATE Tables
