@@ -40,6 +40,7 @@ def read_history(source):
     data["Album"] = data.Artist + " — " + data.Release
     data["Hours"] = data.ms_played / 3_600_000
     data["Plays"] = 1
+    data.attrs["files"] = len(parts)
     return data.drop_duplicates(["End", "Track", "Album"]).sort_values("End", ignore_index=True)
 
 
@@ -68,3 +69,57 @@ def playing_at(data, instant):
     matches = data.loc[(starts <= instant) & (instant < data.End)].copy()
     matches["Start"] = starts.loc[matches.index]
     return matches
+
+
+def duration(hours):
+    seconds = round(abs(hours) * 3600)
+    h, remainder = divmod(seconds, 3600)
+    m, s = divmod(remainder, 60)
+    if h:
+        return f"{h:,}h {m:02}min"
+    if m:
+        return f"{m}min {s:02}s" if s else f"{m}min"
+    return f"{s}s" if seconds or not hours else "<1s"
+
+
+PRESETS = ["All time", "Today", "Yesterday", "Last 7 days", "Last 30 days",
+           "Last 12 months", "This year", "Previous year", "Custom range"]
+
+
+def date_bounds(preset, today, bounds):
+    """Inclusive calendar dates in the listener's selected time zone."""
+    today = pd.Timestamp(today)
+    day = pd.Timedelta(days=1)
+    jan = today.replace(month=1, day=1)
+    ranges = {
+        "Today": (today, today),
+        "Yesterday": (today - day, today - day),
+        "Last 7 days": (today - 6 * day, today),
+        "Last 30 days": (today - 29 * day, today),
+        "Last 12 months": (today - pd.DateOffset(years=1) + day, today),
+        "This year": (jan, today),
+        "Previous year": (jan.replace(year=jan.year - 1), jan - day),
+    }
+    if preset == "All time":
+        return bounds
+    return tuple(value.date() for value in ranges[preset])
+
+
+def cumulative(data):
+    """Count first occurrences within the filtered history exactly once."""
+    totals = data[["Day", "Plays", "Hours"]].copy()
+    totals["Unique tracks"] = ~data.Track.duplicated()
+    totals["Unique artists"] = ~data.Artist.duplicated()
+    return totals.groupby("Day").sum().cumsum()
+
+
+def day_timeline(data, instant):
+    """Include plays that overlap the selected local day, even across midnight."""
+    midnight = instant.tz_localize(None).normalize()
+    next_day = midnight + pd.Timedelta(days=1)
+    begin, end = [d.tz_localize(instant.tz, ambiguous=True, nonexistent="shift_forward")
+                  for d in (midnight, next_day)]
+    starts = data.End - pd.to_timedelta(data.ms_played, unit="ms")
+    rows = data.loc[(starts < end) & (data.End > begin) & data.ms_played.gt(0)].copy()
+    rows["Start"] = starts.loc[rows.index]
+    return rows.sort_values("Start")

@@ -1,0 +1,12 @@
+[theme]
+base = "dark"
+primaryColor = "#FEF699"
+backgroundColor = "#0E1117"
+secondaryBackgroundColor = "#1B2029"
+textColor = "#F3F4F6"
+greenColor = "#39BDA4"
+redColor = "#EF826E"
+grayColor = "#A3A8B4"
+linkColor = "#E0B500"
+borderColor = "#343B48"
+baseRadius = "0.65rem"
