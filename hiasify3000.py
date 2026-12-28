@@ -1,13 +1,14 @@
-from io import BytesIO
+from zlib import error as DecompressionError
 from zipfile import BadZipFile
 from zoneinfo import available_timezones
 
+import ijson
 import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-from listening import (PRESETS, cumulative, date_bounds, day_timeline, duration,
-                       localize, playing_at, qualify, ranking, read_history)
+from listening import (MAX_UPLOAD_MB, PRESETS, HistoryError, cumulative, date_bounds, day_timeline, duration,
+                       localize, playing_at, ranking, read_history)
 
 st.set_page_config(page_title="HIASIFY3000", layout="wide", page_icon="🎧")
 DATE = "%d.%m.%Y"
@@ -40,11 +41,6 @@ COLORS = [GOLD, "#39BDA4", "#879CFF", "#EF826E", "#BE8BE9", "#6BB5D8",
           "#D385A7", "#A3C964", "#E49355", "#838AA0", "#989898"]
 SCALE = ["#202636", "#246C6A", "#41B595", "#F8D566"]
 DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-
-
-@st.cache_data(show_spinner="Reading listening history…", scope="session", max_entries=1, ttl=1800)
-def load(payload):
-    return read_history(BytesIO(payload))
 
 
 def chart(fig, title, height=340, *, preserve_colors=False):
@@ -121,15 +117,22 @@ def calendar(data):
     chart(fig, "Daily listening", 240)
 
 
-def monthly(data):
-    months = pd.date_range(start.replace(day=1), stop, freq="MS", inclusive="left")
-    totals = data.groupby("Month")[metric].sum().reindex(months, fill_value=0)
-    fig = px.area(x=months, y=totals, markers=True, labels={"x": "", "y": metric})
-    fig.update_xaxes(type="date", tickformat=DATE, hoverformat=DATE)
+def listening_trend(data, period="Month"):
+    if period == "Year":
+        periods = pd.RangeIndex(start.year, (stop - pd.Timedelta(days=1)).year + 1)
+    else:
+        periods = pd.date_range(start.replace(day=1), stop, freq="MS", inclusive="left")
+    totals = data.groupby(period)[metric].sum().reindex(periods, fill_value=0)
+    fig = px.area(x=periods, y=totals, markers=True, labels={"x": "", "y": metric})
+    if period == "Year":
+        fig.update_xaxes(dtick=1, tickformat="d")
+    else:
+        fig.update_xaxes(type="date", tickformat=DATE, hoverformat=DATE)
     if metric == "Hours":
+        label = "%{x}" if period == "Year" else "%{x|%d.%m.%Y}"
         fig.update_traces(customdata=totals.map(duration).to_numpy(),
-                          hovertemplate="%{x|%d.%m.%Y} · %{customdata}<extra></extra>")
-    chart(fig, f"{metric} by month")
+                          hovertemplate=label + " · %{customdata}<extra></extra>")
+    chart(fig, f"{metric} by {period.lower()}")
 
 
 def top(data, field, title=None):
@@ -152,7 +155,8 @@ def overview(data):
                    delta_color="off", delta_arrow="off", border=True)
     artist.metric("Favorite artist", favorite.Artist, f"{share:.1%} of {metric.lower()}",
                   delta_color="off", delta_arrow="off", border=True)
-    monthly(data)
+    period = st.radio("Group by", ["Month", "Year"], horizontal=True, key="overview_period")
+    listening_trend(data, period)
     calendar(data)
 
 
@@ -173,8 +177,13 @@ def wrapped(data):
     year = st.selectbox("Listening year", sorted(data.Year.unique(), reverse=True))
     current = data[data.Year == year]
     previous = data[data.Year == year - 1]
-    st.caption("Changes compare available records within the date filter to the previous year. "
-               "Partial years may cover different periods.")
+    leaders = [("Artist", "Top Artist"), ("Track", "Top Song"), ("Album", "Top Album")]
+    for col, (field, label) in zip(st.columns(3), leaders):
+        counts = current.groupby(field).size()
+        winner = counts.idxmax()
+        col.metric(label, winner, f"{counts[winner] / len(current):.1%} of plays",
+                   delta_color="off", delta_arrow="off", border=True)
+
     for col, field in zip(st.columns(4), ["Hours", "Plays", "Track", "Artist"]):
         def total(frame):
             return frame[field].sum() if field in ("Hours", "Plays") else frame[field].nunique()
@@ -296,8 +305,7 @@ def explorer(data):
     subset = data[data[field] == choice]
     cards({"Plays": len(subset), "Listening time": duration(subset.Hours.sum()),
            "Tracks": subset.Track.nunique(), "First in range": subset.Day.min().strftime(DATE)})
-    monthly(subset)
-    calendar(subset)
+    listening_trend(subset)
     ranks = data.groupby(["Year", field], as_index=False)[metric].sum()
     ranks["Rank"] = ranks.groupby("Year")[metric].rank(ascending=False, method="min")
     fig = px.line(ranks[ranks[field] == choice], x="Year", y="Rank", markers=True)
@@ -321,8 +329,34 @@ PAGES = {"Overview": overview, "All-Time": all_time, "Wrapped": wrapped,
 
 with st.container(horizontal=True, horizontal_alignment="center"):
     st.image("title_gold.png", width="content", output_format="PNG")
-upload = st.file_uploader("Upload your Spotify Extended Streaming History ZIP", type="zip",
-                          help="Request Extended Streaming History from Spotify Account → Privacy.")
+
+
+def reset_filters():
+    for key in ("zone", "period", "custom_dates", "threshold", "metric", "top_n"):
+        st.session_state.pop(key, None)
+
+
+def forget_history():
+    st.session_state.pop("history", None)
+    st.session_state.pop("compare_artists", None)
+    st.session_state.pop("section", None)
+    reset_filters()
+
+
+def clear_upload():
+    forget_history()
+    # A fresh uploader releases the previous widget without changing other sessions.
+    st.session_state.upload_version += 1
+
+
+st.session_state.setdefault("upload_version", 0)
+upload = st.file_uploader(
+    "Upload your Spotify Extended Streaming History ZIP", type="zip",
+    key=f"upload_{st.session_state.upload_version}", on_change=forget_history,
+    max_upload_size=MAX_UPLOAD_MB,
+    help="Request Extended Streaming History from Spotify Account → Privacy. "
+         "Limits: 50 MiB ZIP, 512 MiB expanded, 32 MiB per audio file, 500,000 events.",
+)
 st.caption(
     "🔒 Your Spotify data is processed temporarily on the hosting server "
     "to generate your personal statistics. HIASIFY3000 does not permanently "
@@ -330,16 +364,20 @@ st.caption(
 )
 if upload is None:
     st.stop()
-try:
-    raw = load(upload.getvalue())
-except (BadZipFile, ValueError, TypeError, RuntimeError, OSError):
-    st.error("Could not read the music history. Check that the ZIP contains valid "
-             "Streaming_History_Audio*.json files from Spotify Extended Streaming History.")
-    st.stop()
-
-def reset_filters():
-    for key in ("zone", "period", "custom_dates", "threshold", "metric", "top_n"):
-        st.session_state.pop(key, None)
+st.button("Clear uploaded data", on_click=clear_upload, key="clear_upload")
+if "history" not in st.session_state:
+    try:
+        with st.spinner("Checking ZIP and reading listening history…"):
+            st.session_state.history = read_history(upload)
+    except HistoryError as exc:
+        st.error(str(exc))
+        st.stop()
+    except (BadZipFile, ijson.JSONError, ValueError, TypeError, NotImplementedError,
+            OverflowError, EOFError, OSError, DecompressionError):
+        st.error("Could not read the archive. Upload an intact, unencrypted Spotify "
+                 "Extended Streaming History ZIP with valid audio JSON files.")
+        st.stop()
+raw = st.session_state.history
 
 
 with st.sidebar:
@@ -361,7 +399,8 @@ with st.sidebar:
     st.button("Reset filters", on_click=reset_filters, width="stretch")
     st.caption("Dates use playback end times. All tabs follow the date range. "
                "Explorer’s time lookup searches the full upload.")
-frame = qualify(raw, seconds)
+qualifying = raw.ms_played > seconds * 1000
+qualified_count = int(qualifying.sum())
 with st.expander("Dataset information"):
     first, last = raw.End.min().tz_convert(zone), raw.End.max().tz_convert(zone)
     first_day, last_day = map(pd.Timestamp, bounds)
@@ -378,8 +417,8 @@ with st.expander("Dataset information"):
         "Last recorded listen": last.strftime("%d.%m.%Y %H:%M:%S %Z"),
         "History duration": span,
         "Imported music events": f"{len(raw):,}",
-        "Qualifying streams": f"{len(frame):,}",
-        "Excluded short plays": f"{len(raw) - len(frame):,}",
+        "Qualifying streams": f"{qualified_count:,}",
+        "Excluded short plays": f"{len(raw) - qualified_count:,}",
         "Imported JSON files": str(raw.attrs["files"]),
         "Time zone": zone,
     }
@@ -400,7 +439,7 @@ for tab, page in zip(st.tabs(list(PAGES), on_change="rerun", key="section"), PAG
                 playback_lookup(raw, zone)
                 st.divider()
                 st.subheader("Explore filtered history")
-            selected = frame.loc[in_range.reindex(frame.index)]
+            selected = raw.loc[in_range & qualifying]
             if selected.empty:
                 st.info("No matching listens. Adjust the sidebar filters.")
             else:
